@@ -333,3 +333,134 @@ void pullStyles().then((list) => {
   styles = list;
   renderStyles();
 });
+
+// ---------------------------------------------------------------- 调用模型
+// 主模型 + 备选模型：主模型调用失败时自动切到备选。
+// 备选可以是「自动（宿主配置）」：主模型挂了退回宿主默认；「不使用」则直接报错。
+// 与场景清单同一条规矩：改了先标脏，按「保存」才落盘。
+
+const mdPrimary = $("mdPrimary");
+const mdFallback = $("mdFallback");
+const mdStatus = $("mdStatus");
+const mdSave = $("mdSave");
+const mdReset = $("mdReset");
+
+/** 下拉里每个选项对应清单里的一项，value 用下标：provider/id 里带什么字符都不怕 */
+let modelItems = [];
+let mdDirty = false;
+
+function setMdStatus(text, cls = "") {
+  if (!mdStatus) return;
+  mdStatus.textContent = text;
+  mdStatus.className = "st-status" + (cls ? " " + cls : "");
+}
+
+function markMdDirty() {
+  mdDirty = true;
+  setMdStatus("有未保存的修改", "warn");
+}
+
+/** 一个下拉里放整份目录：entries 是排在前面的特殊项（自动 / 不使用），其余按供应商分组 */
+function fillSelect(select, items, entries) {
+  select.replaceChildren();
+
+  for (const entry of entries) {
+    const option = document.createElement("option");
+    option.value = entry.value;
+    option.textContent = entry.label;
+    select.appendChild(option);
+  }
+
+  const groups = new Map();
+  items.forEach((item, index) => {
+    const groupKey = item.providerName || item.provider;
+    let group = groups.get(groupKey);
+    if (!group) {
+      group = document.createElement("optgroup");
+      group.label = groupKey;
+      groups.set(groupKey, group);
+      select.appendChild(group);
+    }
+    const option = document.createElement("option");
+    option.value = String(index);
+    option.textContent = item.name + (item.current ? "（当前）" : "");
+    group.appendChild(option);
+  });
+}
+
+function indexOfChoice(items, choice) {
+  if (choice === "auto") return "auto";
+  if (!choice) return "";
+  const index = items.findIndex((m) => m.provider === choice.provider && m.id === choice.model);
+  return index >= 0 ? String(index) : "";
+}
+
+function choiceOf(select) {
+  const raw = select?.value ?? "";
+  if (!raw) return null;
+  if (raw === "auto") return "auto";
+  const item = modelItems[Number(raw)];
+  return item ? { provider: item.provider, model: item.id } : null;
+}
+
+function renderModels(items, choice) {
+  modelItems = items;
+  if (mdPrimary) {
+    fillSelect(mdPrimary, items, [{ value: "", label: "自动（宿主配置）" }]);
+    mdPrimary.value = indexOfChoice(items, choice?.primary);
+  }
+  if (mdFallback) {
+    fillSelect(mdFallback, items, [
+      { value: "", label: "不使用" },
+      { value: "auto", label: "自动（宿主配置）" },
+    ]);
+    mdFallback.value = indexOfChoice(items, choice?.fallback);
+  }
+  mdDirty = false;
+}
+
+async function loadModels() {
+  if (!mdPrimary && !mdFallback) return;
+  setMdStatus("读取中…");
+  try {
+    const res = await apiFetch("models", {}, 15000);
+    renderModels(Array.isArray(res?.items) ? res.items : [], res?.choice ?? null);
+    setMdStatus(res?.error ? `读不到模型目录：${res.error}` : "", res?.error ? "err" : "");
+  } catch (err) {
+    // 目录读不到不阻止页面上其余部分：保留上次的选择由后端兜底
+    setMdStatus(`读不到模型目录（${err?.status ? "HTTP " + err.status : "网络异常"}）`, "err");
+  }
+}
+
+async function saveChoice() {
+  setMdStatus("保存中…");
+  try {
+    const res = await apiFetch(
+      "model-choice",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ primary: choiceOf(mdPrimary), fallback: choiceOf(mdFallback) }),
+      },
+      10000,
+    );
+    if (!res?.ok) throw Object.assign(new Error(res?.message || "保存失败"), { status: res?.status || 200 });
+    mdDirty = false;
+    setMdStatus("已保存", "ok");
+  } catch (err) {
+    // 没存上保留用户的选择：可以接着改再按一次保存，别把输入冲掉
+    setMdStatus(`没存到 App 那一侧（${err?.message || "网络异常"}）`, "err");
+  }
+}
+
+mdPrimary?.addEventListener("change", markMdDirty);
+mdFallback?.addEventListener("change", markMdDirty);
+mdSave?.addEventListener("click", () => void saveChoice());
+mdReset?.addEventListener("click", () => {
+  // 默认 = 主选自动、备选不使用（最初那套行为）
+  if (mdPrimary) mdPrimary.value = "";
+  if (mdFallback) mdFallback.value = "";
+  markMdDirty();
+});
+
+void loadModels();

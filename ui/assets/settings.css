@@ -2,8 +2,17 @@
    颜色与字体变量由 HanaAgent 主题注入（页面在 head 里自行加载 hana-css）。
    形态沿用宿主设置页的原生布局：分区标题 → 说明 → 若干设置行（左侧标题加副说明，右侧控件）→ 操作按钮。 */
 
+/* 页面不铺底：宿主注入的主题表会给 body 垫一层 --bg 纯色，纯色一盖，
+   设置窗口自己的纹理就看不见了。这里一律 transparent 且 !important，
+   让页面露出宿主容器那一层。 */
 html, body {
   margin: 0;
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+.st-page {
   background: transparent;
 }
 
@@ -66,6 +75,57 @@ body {
   color: var(--text-muted);
 }
 .st-desc strong { color: var(--text); font-weight: 600; }
+
+/* ── 模型下拉 ──
+   模型名长短不一，给一个上下限：太窄会截断，太宽会把右栏控件挤到边上去。 */
+.st-select {
+  max-width: 240px;
+  min-width: 132px;
+  border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 8px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+/* 展开的列表是系统画的，不是页面 DOM：只给控件本身设颜色管不到那张白底面板，
+   option / optgroup 还要各自铺一层主题底色，否则浅色文字压在浏览器默认白底上几乎看不见。 */
+.st-select option,
+.st-select optgroup {
+  background-color: var(--bg-card, #26262a);
+  color: var(--text);
+}
+
+/* 声明 color-scheme：滚动条、选中高亮、分隔线这些原生部件由它决定深浅 */
+html[data-color-mode="dark"] .st-select,
+html[data-color-mode="dark"] .st-select option {
+  color-scheme: dark;
+}
+html[data-color-mode="light"] .st-select,
+html[data-color-mode="light"] .st-select option {
+  color-scheme: light;
+}
+
+.st-select:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.st-select:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+/* 模型块：与场景清单共用卡片骨架（fx-card + fx-foot），
+   列表那层不再自己铺底，否则跟卡片底色叠成两层 */
+#mdCard .st-list {
+  background: none;
+  padding: 4px 0 0;
+}
 
 /* ── 设置行 ──
    一组行包在一个卡片里、分区标题留在卡片外，与宿主设置页一致；

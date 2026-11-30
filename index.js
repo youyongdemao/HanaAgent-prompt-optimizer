@@ -77,17 +77,169 @@ async function readStyles(sdk) {
   }
 }
 
-/** 一次模型改写：v2 只开 sdk.models.utility，不接受 provider/key/endpoint。 */
+// ── 调用模型：应用自己选，不再锁死在宿主的辅助模型上 ────────────────────
+// 宿主给了两条入口，差别决定了这里怎么分流：
+//   sdk.models.utility  走宿主「辅助模型」，不接受 provider/model，适合小任务、便宜；
+//   sdk.models.stream   必须显式给 provider/model，能指定任意可用模型，代价是走流式、按那个模型计费。
+// 所以「自动」保持原来的 utility 路径（行为与账单都不变），只有用户手动选了模型才切到 stream。
+
+/** 用户手动指定的调用模型；null / 缺失 = 自动（沿用宿主配置） */
+const MODEL_CHOICE_KEY = "modelChoice";
+
+/** 宿主模型目录是一次 RPC，设置页可能反复要，压 30 秒缓存 */
+const catalogCache = { at: 0, rows: [] };
+/** 正在读的那次，给并发请求复用 */
+let catalogPending = null;
+
+/** 目录行 -> 前端要的形状。字段名各家投影不一，缺了就退回 id，别让下拉出现空白项 */
+function projectModel(row) {
+  const provider = String(row?.provider ?? "").trim();
+  const id = String(row?.id ?? row?.model ?? "").trim();
+  const name = String(row?.name ?? row?.label ?? row?.displayName ?? "").trim() || id;
+  const providerName = String(row?.providerName ?? row?.providerLabel ?? "").trim() || provider;
+  return { provider, id, name, providerName, current: row?.isCurrent === true };
+}
+
+async function readCatalog(sdk, { force = false } = {}) {
+  const now = Date.now();
+  if (!force && catalogCache.at && now - catalogCache.at < 30_000) return catalogCache.rows;
+  // 并发跑几路改写时只打一次 RPC：宿主的 model:list 有并发限制，撞上去会互相拖住
+  if (catalogPending) return catalogPending;
+  catalogPending = (async () => {
+    const listed = await sdk.models.listAvailable();
+    const rows = Array.isArray(listed) ? listed : (listed?.models ?? []);
+    catalogCache.at = Date.now();
+    catalogCache.rows = rows.map(projectModel).filter((m) => m.provider && m.id);
+    return catalogCache.rows;
+  })().finally(() => {
+    catalogPending = null;
+  });
+  return catalogPending;
+}
+
+/** 一条模型引用洗干净；形状不对返回 null（= 不指定） */
+function cleanModelRef(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const provider = typeof raw.provider === "string" ? raw.provider.trim() : "";
+  const model = typeof raw.model === "string" ? raw.model.trim() : "";
+  return provider && model ? { provider, model } : null;
+}
+
+/** 备选还能是字符串 "auto"：主模型挂了退回宿主默认，而不是某个具体模型 */
+function cleanFallback(raw) {
+  if (raw === "auto") return "auto";
+  return cleanModelRef(raw);
+}
+
+/** 存的是 { primary, fallback }；旧版只存过一条 { provider, model }，读出来当主选用 */
+async function readModelChoice(sdk) {
+  try {
+    const raw = await sdk.storage.global.get(MODEL_CHOICE_KEY, null);
+    if (!raw || typeof raw !== "object") return { primary: null, fallback: null };
+    if (raw.provider !== undefined || raw.model !== undefined) {
+      return { primary: cleanModelRef(raw), fallback: null };
+    }
+    return { primary: cleanModelRef(raw.primary), fallback: cleanFallback(raw.fallback) };
+  } catch {
+    return { primary: null, fallback: null };
+  }
+}
+
+/** 这次调用能用哪两条：主选 + 备选；目录里已经没有了的那条直接丢弃 */
+async function resolveModelChoice(sdk) {
+  const choice = await readModelChoice(sdk);
+  if (!choice.primary && !choice.fallback) return { primary: null, fallback: null };
+  try {
+    const rows = await readCatalog(sdk);
+    const valid = (ref) => {
+      if (ref === "auto") return "auto";
+      return ref && rows.some((m) => m.provider === ref.provider && m.id === ref.model) ? ref : null;
+    };
+    return { primary: valid(choice.primary), fallback: valid(choice.fallback) };
+  } catch {
+    // 目录这次没读到（RPC 抖动）：先信用户存的那两条，下一次再校正
+    return choice;
+  }
+}
+
+/**
+ * 一次性文本生成，主选失败自动换备选：
+ *   没指定主选 -> utility（宿主辅助模型，不暴露 provider/model）
+ *   指定了     -> stream 显式指定 provider/model，自己把增量拼回全文
+ * 返回实际用的是哪条（自动为 null），调用方好把它报出去。
+ */
+async function generateText(sdk, { systemPrompt, user, temperature, maxTokens, callToken, choice }) {
+  const primary = choice?.primary ?? null;
+  const fallback = choice?.fallback ?? null;
+
+  const run = async (model) => {
+    if (!model) {
+      const { text } = await sdk.models.utility({
+        requestId: randomUUID(),
+        ...(callToken ? { callToken } : { scope: "app" }),
+        systemPrompt,
+        messages: [{ role: "user", content: user }],
+        temperature,
+        maxTokens,
+      });
+      return { text: typeof text === "string" ? text : "", model: null };
+    }
+    const requestId = randomUUID();
+    let text = "";
+    for await (const event of sdk.models.streamEvents({
+      requestId,
+      provider: model.provider,
+      model: model.model,
+      messages: [{ role: "user", content: user }],
+      systemPrompt,
+      temperature,
+      maxTokens,
+      ...(callToken ? { callToken } : {}),
+    })) {
+      if (event.type === "text-delta") text += event.delta;
+    }
+    return { text, model };
+  };
+
+  try {
+    return await run(primary);
+  } catch (err) {
+    if (!fallback) throw err;
+    if (fallback === "auto") {
+      // 备选选了「自动」：退回宿主辅助模型，等价于没指定主选时的行为
+      await sdk.logger.warn(
+        `主模型调用失败（${primary ? `${primary.provider}/${primary.model}` : "宿主辅助模型"}），改走宿主默认：${String(err?.message || err)}`,
+      );
+      return run(null);
+    }
+    await sdk.logger.warn(
+      `主模型调用失败（${primary ? `${primary.provider}/${primary.model}` : "宿主辅助模型"}），改走备选 ${fallback.provider}/${fallback.model}：${String(err?.message || err)}`,
+    );
+    return run(fallback);
+  }
+}
+
+/** 主选为「自动」时走的那条：宿主当前对话模型（流式必须显式给 provider/model） */
+async function hostDefaultModel(sdk) {
+  const catalog = await sdk.models.listAvailable();
+  const list = Array.isArray(catalog) ? catalog : (catalog?.models ?? []);
+  const current = list.find((m) => m?.isCurrent) ?? list[0];
+  if (!current?.provider || !current?.id) throw new Error("宿主里没有可用的模型");
+  return { provider: current.provider, model: current.id };
+}
+
+/** 一次模型改写：有主选走主选，失败换备选，都没选就沿用宿主辅助模型 */
 async function sampleOptimized(sdk, { text, style, extra, maxTokens, callToken, customStyles }) {
-  const { text: optimized } = await sdk.models.utility({
-    requestId: randomUUID(),
-    ...(callToken ? { callToken } : { scope: "app" }),
+  const choice = await resolveModelChoice(sdk);
+  const { text: raw, model } = await generateText(sdk, {
     systemPrompt: buildSystemPrompt(style, extra, customStyles),
-    messages: [{ role: "user", content: buildUserMessage(text) }],
+    user: buildUserMessage(text),
     temperature: 0.4,
     maxTokens,
+    callToken,
+    choice,
   });
-  return typeof optimized === "string" ? stripWrapping(optimized) : "";
+  return { optimized: typeof raw === "string" ? stripWrapping(raw) : "", model };
 }
 
 /** 问模型：这条提示词还能往哪些方向改。只输出 JSON 数组。 */
@@ -209,6 +361,61 @@ export default defineApp(async (sdk) => {
       }),
     );
 
+    // 设置页的模型下拉：可用模型清单 + 当前选择。
+    // 目录读不到也要把已存的选择发回去——界面至少能显示"你上次选的是谁"。
+    app.get("/models", async (c) => {
+      let items = [];
+      let error = null;
+      try {
+        items = await readCatalog(sdk, { force: true });
+      } catch (err) {
+        error = String(err?.message || err);
+      }
+      const choice = await readModelChoice(sdk);
+      return c.json({ ok: !error, error, items, choice });
+    });
+
+    // 存选择。新格式 { primary, fallback }；旧前端发 { provider, model } 也接，当主选。
+    // 主选空 = 自动（沿用宿主配置），备选空 = 出错直接报错。
+    // 保存前先对着当前目录校验：存进一个调不动的组合，后面每次改写都会失败。
+    app.post("/model-choice", async (c) => {
+      let body = {};
+      try {
+        body = await c.req.json();
+      } catch {
+        body = {};
+      }
+      const legacy = body && (body.provider !== undefined || body.model !== undefined) && body.primary === undefined && body.fallback === undefined;
+      const primary = cleanModelRef(legacy ? body : body?.primary);
+      const fallback = cleanFallback(body?.fallback);
+      // 「自动」不需要校验：它本来意思就是交给宿主
+      const refs = [primary, fallback].filter((r) => r && r !== "auto");
+
+      if (refs.length) {
+        let items = [];
+        try {
+          items = await readCatalog(sdk, { force: true });
+        } catch (err) {
+          return c.json(
+            { ok: false, error: "CATALOG_FAILED", message: `读不到模型目录：${String(err?.message || err)}` },
+            503,
+          );
+        }
+        for (const ref of refs) {
+          if (!items.some((m) => m.provider === ref.provider && m.id === ref.model)) {
+            return c.json({ ok: false, error: "UNKNOWN_MODEL", message: "宿主里没有这个模型，刷新后再选" }, 400);
+          }
+        }
+      }
+
+      try {
+        await sdk.storage.global.set(MODEL_CHOICE_KEY, { primary, fallback });
+        return c.json({ ok: true, choice: { primary, fallback } });
+      } catch (err) {
+        return c.json({ ok: false, error: "WRITE_FAILED", message: String(err?.message || err) }, 500);
+      }
+    });
+
     // 根据基础提示词的内容，给几条「这条适合往哪改」的方向。
     // 卡片在输入停下来后调一次；建议只是建议，拿不到就让卡片用默认清单。
     app.post("/suggest-fixes", async (c) => {
@@ -221,15 +428,15 @@ export default defineApp(async (sdk) => {
       const text = typeof body?.text === "string" ? body.text.trim() : "";
       if (text.length < 8) return c.json({ ok: false, error: "TOO_SHORT" }, 400);
       try {
-        const { text: raw } = await sdk.models.utility({
-          requestId: randomUUID(),
-          scope: "app",
+        // 与改写同一条路径：主选失败自动换备选，都没选就还是宿主辅助模型
+        const raw = await generateText(sdk, {
           systemPrompt: SUGGEST_SYSTEM,
-          messages: [{ role: "user", content: text.slice(0, 2000) }],
+          user: text.slice(0, 2000),
           temperature: 0.5,
           maxTokens: 400,
+          choice: await resolveModelChoice(sdk),
         });
-        const items = parseSuggestedFixes(raw);
+        const items = parseSuggestedFixes(raw.text);
         // 这条路由曾经因为客户端多写了一个斜杠而一直 404，没人看得到它到底跑没跑。
         // 留一行日志：出问题时能直接分清是路由没打到、还是模型没给出可解析的 JSON。
         await sdk.logger.info(`suggest-fixes: ${items ? items.length : 0} 条（输入 ${text.length} 字）`);
@@ -335,13 +542,14 @@ export default defineApp(async (sdk) => {
 
       let provider = "";
       let modelId = "";
+      let fallback = null;
       try {
-        const catalog = await sdk.models.listAvailable();
-        const list = catalog?.models ?? [];
-        const current = list.find((m) => m?.isCurrent) ?? list[0];
-        if (!current?.provider || !current?.id) throw new Error("宿主里没有可用的模型");
-        provider = current.provider;
-        modelId = current.id;
+        // 设置里选过就听设置；没选仍按老规矩跟当前对话模型
+        const choice = await resolveModelChoice(sdk);
+        fallback = choice.fallback;
+        const target = choice.primary ?? (await hostDefaultModel(sdk));
+        provider = target.provider;
+        modelId = target.model;
       } catch (error) {
         return c.json(
           { ok: false, error: "NO_MODEL", message: `取不到可用模型：${String(error?.message || error)}` },
@@ -382,12 +590,14 @@ export default defineApp(async (sdk) => {
           let accumulated = "";
           // 先报一个 start，前端据此确认流已建立
           push({ requestId, type: "start" });
-          try {
+
+          /** 跑一路模型；done 里报的是实际出结果的那条（主选还是备选） */
+          const runModel = async (target) => {
             for await (const event of sdk.models.streamEvents(
               {
                 requestId,
-                provider,
-                model: modelId,
+                provider: target.provider,
+                model: target.model,
                 messages,
                 systemPrompt,
                 temperature: 0.4,
@@ -409,10 +619,25 @@ export default defineApp(async (sdk) => {
                   // 清洗过的成品，省得前端自己猜围栏剥完没有
                   optimized: stripWrapping(accumulated),
                   style,
-                  provider,
-                  model: modelId,
+                  provider: target.provider,
+                  model: target.model,
                 });
               }
+            }
+          };
+
+          try {
+            try {
+              await runModel({ provider, model: modelId });
+            } catch (err) {
+              // 只有还一个字都没吐出来时才敢换备选：已经有文本了再重跑，
+              // 前端会把两条结果拼在一起，出现重复内容
+              if (!fallback || accumulated) throw err;
+              const target = fallback === "auto" ? await hostDefaultModel(sdk) : fallback;
+              await sdk.logger.warn(
+                `主模型流式调用失败（${provider}/${modelId}），改走备选 ${target.provider}/${target.model}：${String(err?.message || err)}`,
+              );
+              await runModel(target);
             }
             if (!finished) {
               push({ requestId, type: "error", code: "EMPTY_RESULT", message: "模型没有返回内容，换个说法再试。" });
@@ -509,7 +734,7 @@ export default defineApp(async (sdk) => {
 
       const customStyles = await readStyles(sdk);
       const styleId = normalizeStyle(style, customStyles);
-      const optimized = await sampleOptimized(sdk, {
+      const { optimized, model } = await sampleOptimized(sdk, {
         text: source,
         style: styleId,
         extra: typeof extra === "string" ? extra : "",
@@ -525,6 +750,8 @@ export default defineApp(async (sdk) => {
           style: styleId,
           originalLength: source.length,
           optimizedLength: optimized.length,
+          // 手动选过模型时把用的是哪个一并带出来：结果风格变了，一眼能看出是换了模型
+          ...(model ? { model: `${model.provider}/${model.model}` } : {}),
         },
       };
     },

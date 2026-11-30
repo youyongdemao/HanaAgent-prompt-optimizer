@@ -43,16 +43,12 @@
     <div class="poip-head" id="bar" role="button" tabindex="0" title="展开 / 收起">
       <span class="poip-name">提示词优化</span>
       <span class="poip-tools">
+        <!-- 只保留收起/展开箭头。关闭按钮交给宿主：宿主新版已经在面板右上角画了自带的 X，
+             我们自己再画一颗就会和它叠在同一位。 -->
         <button class="poip-icon" id="toggle" type="button" title="收起 / 展开" aria-label="收起或展开面板">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M6 15l6-6 6 6" />
-          </svg>
-        </button>
-        <button class="poip-icon" id="close" type="button" title="关闭面板" aria-label="关闭面板">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M6 6l12 12M18 6L6 18" />
           </svg>
         </button>
       </span>

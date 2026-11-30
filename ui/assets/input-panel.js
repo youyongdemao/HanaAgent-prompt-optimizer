@@ -51,33 +51,13 @@ async function setExpanded(expanded) {
   }
 }
 
-/** 关闭面板：页面自己摘不掉面板，转交应用后端走 ctx.userInteraction.dismiss */
-async function closePanel() {
-  const sessionId = typeof bound?.sessionId === "string" ? bound.sessionId : "";
-  clientLog(`closePanel sessionId=${sessionId ? "yes" : "no"}`);
-  if (!sessionId) return;
-  try {
-    const res = await fetch(apiUrl("close-panel"), {
-      method: "POST",
-      headers: appHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ sessionId }),
-    });
-    clientLog(`closePanel -> HTTP ${res.status}`);
-  } catch (err) {
-    clientLog(`closePanel FAILED: ${String(err?.message || err)}`);
-  }
-}
-
-// 头部整条就是开关：收起时点它展开，展开时点它收起；
-// 右上角两颗图标按钮做同一件事的更明确版本。
+// 头部整条就是开关：收起时点它展开，展开时点它收起。
+// 面板的关闭由宿主右上角自带的 X 负责，这里不再绑自己的关闭按钮
+// （宿主新版的 X 和我们画的会叠在同一位）。
 document.getElementById("bar").addEventListener("click", () => setExpanded(!isExpanded));
 document.getElementById("toggle").addEventListener("click", (event) => {
   event.stopPropagation();
   setExpanded(!isExpanded);
-});
-document.getElementById("close").addEventListener("click", (event) => {
-  event.stopPropagation();
-  void closePanel();
 });
 
 // 宿主是 presentation 的唯一事实源：它说收起就收起

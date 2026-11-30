@@ -73,7 +73,8 @@ body {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 0 9px 0 13px;
+  /* 右侧不再留一大段：靠 margin-right 把工具区推到宿主 X 的左边 */
+  padding: 0 8px 0 13px;
   height: 37px;
   flex: 0 0 auto;
   cursor: pointer;
@@ -95,38 +96,42 @@ body {
 }
 
 .poip-tools {
+  /* 靠右，与宿主 X 之间留一道能看出来的缝（约 6px），
+     不贴成一组：两颗按钮来源不同，粘在一起容易误点 */
   margin-left: auto;
+  margin-right: 28px;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 4px;
 }
 
+/* 底色回到提亮混色：宿主那颗 X 在这套深色玻璃底上是“略亮”的底，
+   之前用 rgba(0,0,0,.14) 压暗，反而比宿主深一截。 */
 .poip-icon {
   appearance: none;
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   display: grid;
   place-items: center;
-  color: var(--poip-ink-faint);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 8px;
+  color: var(--text-muted, var(--text));
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+  border: 0;
+  border-radius: 2px;
   cursor: pointer;
-  transition: background .16s, color .16s, border-color .16s;
+  transition: background .16s, color .16s;
 }
 
 .poip-icon svg {
-  width: 14px;
-  height: 14px;
+  width: 17px;
+  height: 17px;
   display: block;
 }
 
 .poip-icon:hover {
   color: var(--text);
-  background: var(--poip-fill-2);
-  border-color: var(--poip-line);
+  background: color-mix(in srgb, var(--text) 20%, transparent);
 }
 
 /* 收起时箭头朝下（点它展开），展开时朝上（点它收起） */

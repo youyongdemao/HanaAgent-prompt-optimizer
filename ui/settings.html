@@ -13,6 +13,42 @@
   <div class="st-page">
 
     <section class="st-block">
+      <h1 class="st-block-title">调用模型</h1>
+      <section class="st-section">
+        <div class="fx-card" id="mdCard">
+          <ul class="st-list">
+            <li class="st-item">
+              <div class="st-item-main">
+                <div class="st-item-title">主模型</div>
+              </div>
+              <div class="st-item-ctl">
+                <select class="st-select" id="mdPrimary" aria-label="主模型">
+                  <option value="">自动（宿主配置）</option>
+                </select>
+              </div>
+            </li>
+            <li class="st-item">
+              <div class="st-item-main">
+                <div class="st-item-title">备选模型</div>
+              </div>
+              <div class="st-item-ctl">
+                <select class="st-select" id="mdFallback" aria-label="备选模型" title="主模型调用失败时自动改用它；选「不使用」则直接报错">
+                  <option value="">不使用</option>
+                  <option value="auto">自动（宿主配置）</option>
+                </select>
+              </div>
+            </li>
+          </ul>
+          <div class="fx-foot">
+            <span class="st-status" id="mdStatus"></span>
+            <button class="st-btn st-btn-primary" id="mdSave" type="button">保存</button>
+            <button class="st-btn" id="mdReset" type="button">恢复默认</button>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <section class="st-block">
       <h1 class="st-block-title">场景设置</h1>
       <section class="st-section">
         <div class="fx-card">
